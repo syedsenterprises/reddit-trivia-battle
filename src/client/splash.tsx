@@ -9,8 +9,10 @@ export const Splash = () => (
     <div className="text-5xl">📖🧩</div>
     <h1 className="text-3xl font-black">Daily Activity Puzzle</h1>
     <p className="opacity-90 max-w-sm">
-      A new activity-book page every day: Maze · Word Search · Spot the
-      Difference · Connect the Dots. Lowest score wins!
+      A new activity-book page every day — 10 puzzles in rotation: Maze ·
+      Odd One Out · Word Search · Memory Match · Spot the Difference · Mini
+      Sudoku · Connect the Dots · Picture Puzzle · Word Scramble · Color by
+      Number. Lowest score wins!
     </p>
     <button
       className="bg-orange-600 hover:bg-orange-500 text-white font-black text-lg rounded-full px-8 py-3 cursor-pointer"

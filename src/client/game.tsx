@@ -6,13 +6,16 @@ import { createRoot } from 'react-dom/client';
 import { showToast } from '@devvit/web/client';
 import type { InitResponse, LeaderboardEntry, SubmitResponse } from '../shared/api';
 import {
+  COLOR_PALETTE,
   KIND_NAMES,
   PODIUM_MEDALS,
   mazeCanMove,
+  nextKind,
   podiumPlace,
   podiumPostText,
   selectionWord,
   type Maze,
+  type Placement,
   type Puzzle,
   type Selection,
 } from '../shared/game';
@@ -271,6 +274,355 @@ const ConnectDotsGame = ({
   );
 };
 
+// ---------- Odd one out ----------
+const OddOneOutGame = ({
+  puzzle,
+  onComplete,
+}: {
+  puzzle: Extract<Puzzle, { kind: 'oddoneout' }>;
+  onComplete: (a: unknown) => void;
+}) => {
+  const p = puzzle.oddoneout;
+  const [round, setRound] = useState(0);
+  const [taps, setTaps] = useState<number[][]>(p.rounds.map(() => []));
+  const [wrong, setWrong] = useState<Set<number>>(new Set());
+  const cells = p.rounds[round]!.cells;
+  const counts = new Map<string, number>();
+  for (const c of cells) counts.set(c, (counts.get(c) ?? 0) + 1);
+  const oddEmoji = cells.find((c) => counts.get(c) === 1);
+  const total = taps.reduce((sum, r) => sum + r.length, 0);
+  const tap = (i: number) => {
+    if (wrong.has(i)) return;
+    const nextTaps = taps.map((r, ri) => (ri === round ? [...r, i] : r));
+    setTaps(nextTaps);
+    if (cells[i] === oddEmoji) {
+      showToast(`Found it! Round ${round + 1}/3 ✓`);
+      if (round === p.rounds.length - 1) onComplete(nextTaps);
+      else { setRound(round + 1); setWrong(new Set()); }
+    } else {
+      setWrong(new Set(wrong).add(i));
+      showToast('Not that one — that tap counts!');
+    }
+  };
+  return (
+    <div className="grid gap-3 justify-items-center">
+      <p className="text-sm">Round {round + 1}/3 · tap the one that&apos;s different · taps: <b>{total}</b> · par {p.optimal}</p>
+      <div className="grid bg-white rounded-xl p-1.5 shadow" style={{ gridTemplateColumns: `repeat(${p.cols}, 1fr)`, width: 'min(92vw, 330px)' }}>
+        {cells.map((emoji, i) => (
+          <button
+            key={i}
+            onClick={() => tap(i)}
+            className={`aspect-square text-2xl rounded cursor-pointer ${wrong.has(i) ? 'opacity-30 bg-red-100' : 'hover:bg-amber-100'}`}
+          >
+            {emoji}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+};
+
+// ---------- Memory match ----------
+const MemoryMatchGame = ({
+  puzzle,
+  onComplete,
+}: {
+  puzzle: Extract<Puzzle, { kind: 'memorymatch' }>;
+  onComplete: (a: unknown) => void;
+}) => {
+  const p = puzzle.memorymatch;
+  const [flips, setFlips] = useState<number[]>([]);
+  const [open, setOpen] = useState<number[]>([]);
+  const [matched, setMatched] = useState<Set<number>>(new Set());
+  const [locked, setLocked] = useState(false);
+  const tap = (i: number) => {
+    if (locked || matched.has(i) || open.includes(i)) return;
+    const nextFlips = [...flips, i];
+    setFlips(nextFlips);
+    if (open.length === 0) { setOpen([i]); return; }
+    const first = open[0]!;
+    if (p.deck[first] === p.deck[i]) {
+      const nextMatched = new Set(matched).add(first).add(i);
+      setMatched(nextMatched);
+      setOpen([]);
+      showToast(`Pair found! ${nextMatched.size / 2}/8`);
+      if (nextMatched.size === p.deck.length) onComplete(nextFlips);
+    } else {
+      setOpen([first, i]);
+      setLocked(true);
+      setTimeout(() => { setOpen([]); setLocked(false); }, 750);
+    }
+  };
+  return (
+    <div className="grid gap-3 justify-items-center">
+      <p className="text-sm">Flip two cards, find 8 pairs · tries: <b>{Math.ceil(flips.length / 2)}</b> · par {p.optimal}</p>
+      <div className="grid gap-1.5" style={{ gridTemplateColumns: `repeat(${p.cols}, 1fr)`, width: 'min(92vw, 320px)' }}>
+        {p.deck.map((emoji, i) => {
+          const faceUp = matched.has(i) || open.includes(i);
+          return (
+            <button
+              key={i}
+              onClick={() => tap(i)}
+              aria-label={faceUp ? emoji : 'face down card'}
+              className={`aspect-square text-3xl rounded-xl shadow cursor-pointer ${
+                matched.has(i) ? 'bg-green-200' : faceUp ? 'bg-white' : 'bg-slate-800 hover:bg-slate-700'
+              }`}
+            >
+              {faceUp ? emoji : '📖'}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+};
+
+// ---------- Mini sudoku ----------
+const SudokuGame = ({
+  puzzle,
+  onComplete,
+}: {
+  puzzle: Extract<Puzzle, { kind: 'sudoku' }>;
+  onComplete: (a: unknown) => void;
+}) => {
+  const p = puzzle.sudoku;
+  const [grid, setGrid] = useState<number[]>([...p.givens]);
+  const [selected, setSelected] = useState<number | null>(null);
+  const [placements, setPlacements] = useState<Placement[]>([]);
+  const isSolved = (g: number[]) => {
+    const groups: number[][] = [];
+    for (let r = 0; r < 4; r++) groups.push([0, 1, 2, 3].map((c) => g[r * 4 + c]!));
+    for (let c = 0; c < 4; c++) groups.push([0, 1, 2, 3].map((r) => g[r * 4 + c]!));
+    for (const br of [0, 2]) for (const bc of [0, 2])
+      groups.push([0, 1, 2, 3].map((k) => g[(br + Math.floor(k / 2)) * 4 + bc + (k % 2)]!));
+    return groups.every((grp) => [...grp].sort().join('') === '1234');
+  };
+  const place = (v: number) => {
+    if (selected === null || grid[selected] === v) return;
+    const nextGrid = [...grid];
+    nextGrid[selected] = v;
+    const nextPlacements = [...placements, { i: selected, v }];
+    setGrid(nextGrid);
+    setPlacements(nextPlacements);
+    if (nextGrid.every((cell) => cell !== 0)) {
+      if (isSolved(nextGrid)) onComplete(nextPlacements);
+      else showToast('Full, but some numbers clash — keep fixing!');
+    }
+  };
+  return (
+    <div className="grid gap-3 justify-items-center">
+      <p className="text-sm">Every row, column and box needs 1–4 · placements: <b>{placements.length}</b> · par {p.optimal}</p>
+      <div className="grid bg-white rounded-xl p-1.5 shadow" style={{ gridTemplateColumns: 'repeat(4, 1fr)', width: 'min(92vw, 300px)' }}>
+        {grid.map((v, i) => {
+          const given = p.givens[i] !== 0;
+          const r = Math.floor(i / 4);
+          const c = i % 4;
+          return (
+            <button
+              key={i}
+              disabled={given}
+              onClick={() => setSelected(i)}
+              className={`aspect-square text-2xl rounded ${given ? 'font-black bg-slate-100' : 'font-bold text-blue-700 cursor-pointer'} ${
+                selected === i ? 'ring-4 ring-orange-500 bg-amber-100' : ''
+              }`}
+              style={{
+                borderRight: c === 1 ? '3px solid #334155' : undefined,
+                borderBottom: r === 1 ? '3px solid #334155' : undefined,
+              }}
+            >
+              {v || ''}
+            </button>
+          );
+        })}
+      </div>
+      <div className="flex gap-2">
+        {[1, 2, 3, 4].map((v) => (
+          <button
+            key={v}
+            onClick={() => place(v)}
+            className="w-14 h-14 bg-slate-800 hover:bg-slate-700 text-white text-2xl font-black rounded-xl cursor-pointer"
+          >
+            {v}
+          </button>
+        ))}
+      </div>
+      <p className="text-xs opacity-70">Tap an empty box, then tap a number</p>
+    </div>
+  );
+};
+
+// ---------- Picture puzzle ----------
+const PictureTilesGame = ({
+  puzzle,
+  onComplete,
+}: {
+  puzzle: Extract<Puzzle, { kind: 'picturetiles' }>;
+  onComplete: (a: unknown) => void;
+}) => {
+  const p = puzzle.picturetiles;
+  const [tiles, setTiles] = useState<string[]>([...p.tiles]);
+  const [selected, setSelected] = useState<number | null>(null);
+  const [swaps, setSwaps] = useState<[number, number][]>([]);
+  const tap = (i: number) => {
+    if (selected === null) { setSelected(i); return; }
+    if (selected === i) { setSelected(null); return; }
+    const nextTiles = [...tiles];
+    [nextTiles[selected], nextTiles[i]] = [nextTiles[i]!, nextTiles[selected]!];
+    const nextSwaps: [number, number][] = [...swaps, [selected, i]];
+    setTiles(nextTiles);
+    setSwaps(nextSwaps);
+    setSelected(null);
+    if (nextTiles.every((t, ti) => t === p.target[ti])) onComplete(nextSwaps);
+  };
+  return (
+    <div className="grid gap-3 justify-items-center">
+      <p className="text-sm">Tap two tiles to swap them into the picture · swaps: <b>{swaps.length}</b> · par {p.optimal}</p>
+      <div className="flex items-center gap-3">
+        <div className="grid bg-white rounded-lg p-1 shadow" style={{ gridTemplateColumns: 'repeat(3, 1fr)', width: '84px' }}>
+          {p.target.map((emoji, i) => (
+            <span key={i} className="aspect-square grid place-items-center text-lg">{emoji}</span>
+          ))}
+        </div>
+        <span className="text-xs opacity-70">← make this picture</span>
+      </div>
+      <div className="grid gap-1.5" style={{ gridTemplateColumns: 'repeat(3, 1fr)', width: 'min(92vw, 300px)' }}>
+        {tiles.map((emoji, i) => (
+          <button
+            key={i}
+            onClick={() => tap(i)}
+            className={`aspect-square text-4xl rounded-xl shadow cursor-pointer ${
+              selected === i ? 'bg-orange-300 ring-4 ring-orange-500' : tiles[i] === p.target[i] ? 'bg-green-200' : 'bg-white hover:bg-amber-100'
+            }`}
+          >
+            {emoji}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+};
+
+// ---------- Word scramble ----------
+const WordScrambleGame = ({
+  puzzle,
+  onComplete,
+}: {
+  puzzle: Extract<Puzzle, { kind: 'wordscramble' }>;
+  onComplete: (a: unknown) => void;
+}) => {
+  const p = puzzle.wordscramble;
+  const [round, setRound] = useState(0);
+  const [taps, setTaps] = useState<number[][]>(p.rounds.map(() => []));
+  const [used, setUsed] = useState<Set<number>>(new Set());
+  const [built, setBuilt] = useState('');
+  const current = p.rounds[round]!;
+  const total = taps.reduce((sum, r) => sum + r.length, 0);
+  const tap = (i: number) => {
+    if (used.has(i)) return;
+    const nextTaps = taps.map((r, ri) => (ri === round ? [...r, i] : r));
+    setTaps(nextTaps);
+    if (current.scrambled[i] === current.word[built.length]) {
+      const nextBuilt = built + current.scrambled[i];
+      const nextUsed = new Set(used).add(i);
+      setUsed(nextUsed);
+      setBuilt(nextBuilt);
+      if (nextBuilt === current.word) {
+        showToast(`${current.clue} ${current.word} ✓`);
+        if (round === p.rounds.length - 1) onComplete(nextTaps);
+        else { setRound(round + 1); setUsed(new Set()); setBuilt(''); }
+      }
+    } else {
+      showToast('Wrong letter — that tap counts!');
+    }
+  };
+  return (
+    <div className="grid gap-3 justify-items-center">
+      <p className="text-sm">Word {round + 1}/3 · unscramble the {current.clue} · taps: <b>{total}</b> · par {p.optimal}</p>
+      <p className="text-4xl">{current.clue}</p>
+      <div className="flex gap-1.5">
+        {[...current.word].map((_, i) => (
+          <span
+            key={i}
+            className={`w-10 h-12 grid place-items-center text-2xl font-black rounded-lg shadow ${built[i] ? 'bg-green-500 text-white' : 'bg-white text-slate-300'}`}
+          >
+            {built[i] ?? '_'}
+          </span>
+        ))}
+      </div>
+      <div className="flex flex-wrap gap-1.5 justify-center max-w-sm">
+        {[...current.scrambled].map((letter, i) => (
+          <button
+            key={i}
+            disabled={used.has(i)}
+            onClick={() => tap(i)}
+            className={`w-11 h-11 text-xl font-black rounded-lg shadow cursor-pointer disabled:opacity-30 disabled:cursor-default ${
+              used.has(i) ? 'bg-slate-300' : 'bg-slate-800 text-white hover:bg-slate-700'
+            }`}
+          >
+            {letter}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+};
+
+// ---------- Color by number ----------
+const ColorByNumberGame = ({
+  puzzle,
+  onComplete,
+}: {
+  puzzle: Extract<Puzzle, { kind: 'colorbynumber' }>;
+  onComplete: (a: unknown) => void;
+}) => {
+  const p = puzzle.colorbynumber;
+  const [color, setColor] = useState(1);
+  const [painted, setPainted] = useState<number[]>(new Array(p.cells.length).fill(0));
+  const [paints, setPaints] = useState<Placement[]>([]);
+  const tap = (i: number) => {
+    if (p.cells[i] === 0 || painted[i] === color) return;
+    const nextPainted = [...painted];
+    nextPainted[i] = color;
+    const nextPaints = [...paints, { i, v: color }];
+    setPainted(nextPainted);
+    setPaints(nextPaints);
+    if (p.cells.every((c, ci) => c === 0 || nextPainted[ci] === c)) onComplete(nextPaints);
+  };
+  return (
+    <div className="grid gap-3 justify-items-center">
+      <p className="text-sm">Paint the {p.name} {p.emoji} — match each number · paints: <b>{paints.length}</b> · par {p.optimal}</p>
+      <div className="flex gap-2">
+        {COLOR_PALETTE.map((c, i) => (
+          <button
+            key={c.name}
+            onClick={() => setColor(i + 1)}
+            aria-label={`${i + 1} ${c.name}`}
+            className={`w-14 h-14 rounded-full text-xl font-black text-white shadow cursor-pointer ${
+              color === i + 1 ? 'ring-4 ring-slate-800 scale-110' : ''
+            }`}
+            style={{ backgroundColor: c.hex }}
+          >
+            {i + 1}
+          </button>
+        ))}
+      </div>
+      <div className="grid bg-white rounded-xl p-1.5 shadow" style={{ gridTemplateColumns: `repeat(${p.cols}, 1fr)`, width: 'min(92vw, 340px)' }}>
+        {p.cells.map((cell, i) => (
+          <button
+            key={i}
+            disabled={cell === 0}
+            onClick={() => tap(i)}
+            className={`aspect-square rounded text-sm font-bold ${cell === 0 ? 'bg-slate-50' : 'cursor-pointer text-slate-700'}`}
+            style={painted[i] ? { backgroundColor: COLOR_PALETTE[painted[i]! - 1]!.hex, color: '#fff' } : undefined}
+          >
+            {cell === 0 ? '' : painted[i] === cell ? '✓' : cell}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+};
+
 // ---------- App ----------
 export const App = () => {
   const [phase, setPhase] = useState<Phase>('loading');
@@ -329,6 +681,7 @@ export const App = () => {
           yourBest: data.yourBest,
           histogram: data.histogram,
           commented: data.commented,
+          podiumPost: data.podiumPost,
         });
         setPhase('done');
       } catch {
@@ -394,12 +747,18 @@ export const App = () => {
         {header}
         <div key={attempt} className={phase === 'submitting' ? 'opacity-50 pointer-events-none' : ''}>
           {p.kind === 'maze' && <MazeGame maze={p.maze} onComplete={submit} />}
+          {p.kind === 'oddoneout' && <OddOneOutGame puzzle={p} onComplete={submit} />}
           {p.kind === 'wordsearch' && <WordSearchGame puzzle={p} onComplete={submit} />}
+          {p.kind === 'memorymatch' && <MemoryMatchGame puzzle={p} onComplete={submit} />}
           {p.kind === 'spotdiff' && <SpotDiffGame puzzle={p} onComplete={submit} />}
+          {p.kind === 'sudoku' && <SudokuGame puzzle={p} onComplete={submit} />}
           {p.kind === 'connectdots' && <ConnectDotsGame puzzle={p} onComplete={submit} />}
+          {p.kind === 'picturetiles' && <PictureTilesGame puzzle={p} onComplete={submit} />}
+          {p.kind === 'wordscramble' && <WordScrambleGame puzzle={p} onComplete={submit} />}
+          {p.kind === 'colorbynumber' && <ColorByNumberGame puzzle={p} onComplete={submit} />}
         </div>
         {phase === 'submitting' && <p>Scoring…</p>}
-        <Board title="🏆 Today" rows={init.dailyLeaderboard} me={init.username} />
+        <p className="text-sm opacity-70">🔒 Leaderboard unlocks after you play today</p>
       </>
     );
   }
@@ -494,11 +853,24 @@ export const App = () => {
           })}
         </ol>
         <button
-          className="bg-white hover:bg-amber-100 font-bold rounded-full px-6 py-2 cursor-pointer shadow"
-          onClick={() => copyText(podiumPostText(init.day, p.kind, init.dailyLeaderboard), 'Podium copied — paste it as a new post!')}
+          disabled
+          className="bg-slate-200 text-slate-500 font-bold rounded-full px-6 py-2 cursor-not-allowed shadow"
+          title="Podium post unlocks 24h after the day closes"
         >
-          🏆 Copy podium post (1st · 2nd · 3rd)
+          🔒 Podium post unlocks {init.podiumPost.todayUnlockDay}
         </button>
+        <p className="text-xs opacity-70">Final podium posts 24h after the day closes — no early spoilers.</p>
+        {init.podiumPost.entries.length > 0 && (
+          <button
+            className="bg-white hover:bg-amber-100 font-bold rounded-full px-6 py-2 cursor-pointer shadow"
+            onClick={() => copyText(
+              podiumPostText(init.podiumPost.day, init.podiumPost.kind, init.podiumPost.entries),
+              'Final podium copied — paste it as a new post!'
+            )}
+          >
+            🏆 Copy final podium post ({init.podiumPost.day})
+          </button>
+        )}
         <button
           className="text-sm underline cursor-pointer"
           onClick={() => copyText(`📖 Daily Activity Puzzle ${init.day} — ${KIND_NAMES[p.kind]}: score ${s} (par ${p.optimal}). Comment your score below 👇`, 'Result copied — paste it in the comments!')}
@@ -506,7 +878,7 @@ export const App = () => {
           📋 Copy result (fallback)
         </button>
       </div>
-      <p className="text-sm opacity-80">New puzzle tomorrow — {KIND_NAMES[['maze', 'wordsearch', 'spotdiff', 'connectdots'][(['maze', 'wordsearch', 'spotdiff', 'connectdots'].indexOf(p.kind) + 1) % 4] as typeof p.kind]} day 📖</p>
+      <p className="text-sm opacity-80">New puzzle tomorrow — {KIND_NAMES[nextKind(p.kind)]} day 📖</p>
       <Board title="🏆 Today" rows={init.dailyLeaderboard} me={init.username} />
       <Board title={`👑 Best ${KIND_NAMES[p.kind]} ever`} rows={init.allTimeLeaderboard} me={init.username} />
     </>

@@ -1,11 +1,21 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  PUZZLE_KINDS,
+  colorByNumberForDay,
   connectDotsForDay,
   kindForDay,
   mazeCanMove,
   mazeForDay,
+  memoryMatchForDay,
+  minSwaps,
+  nextKind,
   nextStreak,
+  isPodiumPostUnlocked,
+  oddOneOutForDay,
+  pictureTilesForDay,
+  podiumUnlockDay,
+  unlockedPodiumDay,
   podiumPlace,
   podiumPostText,
   puzzleForDay,
@@ -14,21 +24,31 @@ import {
   scoreHistogram,
   selectionWord,
   spotDiffForDay,
+  sudokuForDay,
+  verifyColorByNumber,
   verifyConnectDots,
   verifyMaze,
+  verifyMemoryMatch,
+  verifyOddOneOut,
+  verifyPictureTiles,
   verifyPuzzle,
   verifySpotDiff,
+  verifySudoku,
+  verifyWordScramble,
   verifyWordSearch,
+  wordScrambleForDay,
   wordSearchForDay,
 } from './game.ts';
 
 const DAYS = Array.from({ length: 28 }, (_, i) => `2026-12-${String(i + 1).padStart(2, '0')}`);
 
-test('puzzle kind rotates daily through all four', () => {
-  const kinds = DAYS.slice(0, 8).map(kindForDay);
-  assert.equal(new Set(kinds).size, 4);
+test('puzzle kind rotates daily through all ten', () => {
+  assert.equal(PUZZLE_KINDS.length, 10);
+  const kinds = DAYS.slice(0, 20).map(kindForDay);
+  assert.equal(new Set(kinds).size, 10);
   for (let i = 1; i < kinds.length; i++) assert.notEqual(kinds[i], kinds[i - 1]);
-  assert.equal(kindForDay('2026-12-18'), kindForDay('2026-12-22')); // 4-day cycle
+  assert.equal(kindForDay('2026-12-18'), kindForDay('2026-12-28')); // 10-day cycle
+  assert.equal(nextKind(kindForDay('2026-12-18')), kindForDay('2026-12-19'));
 });
 
 test('maze: deterministic, solvable, optimal path verifies, wall-crossing rejected', () => {
@@ -107,8 +127,130 @@ test('connect dots: in-order verifies, mistakes count, incomplete rejected', () 
   }
 });
 
+test('odd one out: 3 rounds, exactly one different, taps verify', () => {
+  for (const day of DAYS) {
+    const p = oddOneOutForDay(day);
+    assert.deepEqual(p, oddOneOutForDay(day));
+    assert.equal(p.rounds.length, 3);
+    for (const round of p.rounds) {
+      const oddEmoji = round.cells[round.odd]!;
+      assert.equal(round.cells.filter((c) => c === oddEmoji).length, 1);
+    }
+    const perfect = p.rounds.map((r) => [r.odd]);
+    assert.equal(verifyOddOneOut(p, perfect), 3);
+    const wrongFirst = (p.rounds[0]!.odd + 1) % 25;
+    assert.equal(verifyOddOneOut(p, [[wrongFirst, ...perfect[0]!], perfect[1], perfect[2]]), 4);
+    assert.equal(verifyOddOneOut(p, perfect.slice(0, 2)), null);
+    assert.equal(verifyOddOneOut(p, [[wrongFirst], perfect[1], perfect[2]]), null);
+  }
+});
+
+test('memory match: 8 pairs, perfect flips verify, junk rejected', () => {
+  for (const day of DAYS) {
+    const p = memoryMatchForDay(day);
+    assert.deepEqual(p, memoryMatchForDay(day));
+    assert.equal(p.deck.length, 16);
+    const byFace = new Map<string, number[]>();
+    p.deck.forEach((face, i) => byFace.set(face, [...(byFace.get(face) ?? []), i]));
+    assert.equal(byFace.size, 8);
+    const perfect = [...byFace.values()].flat();
+    assert.equal(verifyMemoryMatch(p, perfect), 8);
+    // one wasted attempt first: flip two different faces, then perfect
+    const a = perfect[0]!;
+    const b = perfect[2]!;
+    assert.equal(verifyMemoryMatch(p, [a, b, ...perfect]), 9);
+    assert.equal(verifyMemoryMatch(p, perfect.slice(0, 14)), null); // incomplete
+    assert.equal(verifyMemoryMatch(p, [a, a, ...perfect.slice(2)]), null); // same card twice
+    assert.equal(verifyMemoryMatch(p, [...perfect, perfect[0], perfect[1]]), null); // already matched
+  }
+});
+
+test('mini sudoku: valid unique puzzle, placements verify', () => {
+  for (const day of DAYS) {
+    const p = sudokuForDay(day);
+    assert.deepEqual(p, sudokuForDay(day));
+    assert.ok(p.optimal >= 6 && p.optimal <= 8, `${day} blanks ${p.optimal}`);
+    // solution is a valid sudoku and matches givens
+    for (let r = 0; r < 4; r++)
+      assert.equal([...p.solution.slice(r * 4, r * 4 + 4)].sort().join(''), '1234');
+    p.givens.forEach((v, i) => { if (v !== 0) assert.equal(v, p.solution[i]); });
+    const perfect = p.givens.flatMap((v, i) => (v === 0 ? [{ i, v: p.solution[i]! }] : []));
+    assert.equal(verifySudoku(p, perfect), p.optimal);
+    // wrong placement then fix counts extra
+    const first = perfect[0]!;
+    const wrong = { i: first.i, v: (first.v % 4) + 1 };
+    assert.equal(verifySudoku(p, [wrong, ...perfect]), p.optimal + 1);
+    assert.equal(verifySudoku(p, perfect.slice(0, -1)), null);
+    const givenIdx = p.givens.findIndex((v) => v !== 0);
+    assert.equal(verifySudoku(p, [...perfect, { i: givenIdx, v: 1 }]), null); // given locked
+  }
+});
+
+test('picture puzzle: min swaps par, swap replay verifies', () => {
+  for (const day of DAYS) {
+    const p = pictureTilesForDay(day);
+    assert.deepEqual(p, pictureTilesForDay(day));
+    assert.ok(p.optimal >= 4, `${day} optimal ${p.optimal}`);
+    assert.equal(minSwaps(p.target, p.target), 0);
+    // greedily swap each wrong tile home: achieves par
+    const tiles = [...p.tiles];
+    const swaps: [number, number][] = [];
+    for (let i = 0; i < tiles.length; i++) {
+      if (tiles[i] === p.target[i]) continue;
+      const j = tiles.indexOf(p.target[i]!);
+      [tiles[i], tiles[j]] = [tiles[j]!, tiles[i]!];
+      swaps.push([i, j]);
+    }
+    assert.equal(swaps.length, p.optimal);
+    assert.equal(verifyPictureTiles(p, swaps), p.optimal);
+    assert.equal(verifyPictureTiles(p, swaps.slice(0, -1)), null);
+    assert.equal(verifyPictureTiles(p, [[0, 0], ...swaps]), null);
+  }
+});
+
+test('word scramble: 3 words, letter taps verify, mistakes count', () => {
+  for (const day of DAYS) {
+    const p = wordScrambleForDay(day);
+    assert.deepEqual(p, wordScrambleForDay(day));
+    assert.equal(p.rounds.length, 3);
+    const perfect = p.rounds.map(({ word, scrambled }) => {
+      assert.notEqual(scrambled, word);
+      assert.equal([...scrambled].sort().join(''), [...word].sort().join(''));
+      const used = new Set<number>();
+      return [...word].map((letter) => {
+        const i = [...scrambled].findIndex((l, li) => l === letter && !used.has(li));
+        used.add(i);
+        return i;
+      });
+    });
+    assert.equal(verifyWordScramble(p, perfect), p.optimal);
+    // wrong first letter (a tile that is not the first letter) counts
+    const wrongTile = [...p.rounds[0]!.scrambled].findIndex((l) => l !== p.rounds[0]!.word[0]);
+    assert.equal(verifyWordScramble(p, [[wrongTile, ...perfect[0]!], perfect[1], perfect[2]]), p.optimal + 1);
+    assert.equal(verifyWordScramble(p, perfect.slice(0, 2)), null);
+    assert.equal(verifyWordScramble(p, [perfect[0]!.slice(0, -1), perfect[1], perfect[2]]), null);
+  }
+});
+
+test('color by number: pattern paints verify, wrong color counts', () => {
+  for (const day of DAYS) {
+    const p = colorByNumberForDay(day);
+    assert.deepEqual(p, colorByNumberForDay(day));
+    assert.equal(p.cells.length, 36);
+    assert.ok(p.cells.every((c) => c >= 0 && c <= 3));
+    assert.ok(p.optimal > 10, `${day} optimal ${p.optimal}`);
+    const perfect = p.cells.flatMap((c, i) => (c > 0 ? [{ i, v: c }] : []));
+    assert.equal(verifyColorByNumber(p, perfect), p.optimal);
+    const first = perfect[0]!;
+    assert.equal(verifyColorByNumber(p, [{ i: first.i, v: (first.v % 3) + 1 }, ...perfect]), p.optimal + 1);
+    assert.equal(verifyColorByNumber(p, perfect.slice(0, -1)), null);
+    const blankIdx = p.cells.findIndex((c) => c === 0);
+    if (blankIdx >= 0) assert.equal(verifyColorByNumber(p, [...perfect, { i: blankIdx, v: 1 }]), null);
+  }
+});
+
 test('unified puzzleForDay + verifyPuzzle dispatch', () => {
-  for (const day of DAYS.slice(0, 8)) {
+  for (const day of DAYS.slice(0, 20)) {
     const p = puzzleForDay(day);
     assert.equal(p.kind, kindForDay(day));
     assert.ok(p.optimal > 0);
@@ -131,4 +273,14 @@ test('histogram, streaks, podium, comment text', () => {
   assert.doesNotMatch(text, /@everyone/);
   assert.equal(sanitizeCommentNote('x'.repeat(500)).length, 280);
   assert.match(podiumPostText('2026-12-18', 'maze', [{ username: 'alice', score: 10 }]), /🥇 1st — u\/alice · 10/);
+});
+
+test('podium post unlocks only 24h after day close', () => {
+  // 18 Dec puzzle closes 19 Dec 00:00 UTC; +24h = 20 Dec.
+  assert.equal(podiumUnlockDay('2026-12-18'), '2026-12-20');
+  assert.equal(isPodiumPostUnlocked('2026-12-18', '2026-12-18'), false);
+  assert.equal(isPodiumPostUnlocked('2026-12-18', '2026-12-19'), false);
+  assert.equal(isPodiumPostUnlocked('2026-12-18', '2026-12-20'), true);
+  assert.equal(unlockedPodiumDay('2026-12-20'), '2026-12-18');
+  assert.equal(podiumUnlockDay('2026-12-31'), '2027-01-02'); // year boundary
 });

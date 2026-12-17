@@ -11,10 +11,13 @@ import type {
 } from '../../shared/api';
 import {
   dayKey,
+  kindForDay,
   nextStreak,
+  podiumUnlockDay,
   puzzleForDay,
   scoreCommentText,
   scoreHistogram,
+  unlockedPodiumDay,
   verifyPuzzle,
   type Puzzle,
 } from '../../shared/game';
@@ -61,16 +64,23 @@ async function getStreak(user: string): Promise<{ lastDay: string | null; streak
 }
 
 function publicPuzzle(p: Puzzle): Puzzle {
-  if (p.kind !== 'spotdiff') return p;
-  return { ...p, spotdiff: { ...p.spotdiff, diffs: [] } }; // answers stay server-side
+  // Answers that the client doesn't need stay server-side.
+  if (p.kind === 'spotdiff') return { ...p, spotdiff: { ...p.spotdiff, diffs: [] } };
+  if (p.kind === 'sudoku') return { ...p, sudoku: { ...p.sudoku, solution: [] } };
+  if (p.kind === 'oddoneout')
+    return { ...p, oddoneout: { ...p.oddoneout, rounds: p.oddoneout.rounds.map((r) => ({ ...r, odd: -1 })) } };
+  return p;
 }
 
 async function resultStats(p: Puzzle, day: string, user: string, yourScore: number | null) {
-  const [rows, globalRaw, yourRaw, commentedRaw] = await Promise.all([
+  const podiumDay = unlockedPodiumDay(day);
+  const [rows, globalRaw, yourRaw, commentedRaw, podiumEntries] = await Promise.all([
     redis.zRange(k.dailyBoard(day), 0, 9999, { reverse: true, by: 'rank' }),
     redis.get(k.globalBest(p.kind)),
     redis.get(k.yourBest(p.kind, user)),
     redis.get(k.commentedScore(day, user)),
+    // Podium post only after 24h from day close: serve the unlocked day's board.
+    yourScore === null ? Promise.resolve([]) : leaderboard(k.dailyBoard(podiumDay)),
   ]);
   const scores = rows.map((r) => -r.score);
   const best = (raw: string | null | undefined, fallback: number | null) => {
@@ -85,6 +95,12 @@ async function resultStats(p: Puzzle, day: string, user: string, yourScore: numb
     commented:
       yourScore !== null && commentedRaw !== null && commentedRaw !== undefined &&
       parseInt(commentedRaw, 10) <= yourScore,
+    podiumPost: {
+      day: podiumDay,
+      kind: kindForDay(podiumDay),
+      entries: podiumEntries.slice(0, 3),
+      todayUnlockDay: podiumUnlockDay(day),
+    },
   };
 }
 
@@ -100,6 +116,7 @@ api.get('/init', async (c) => {
     leaderboard(k.allTimeBoard(puzzle.kind)),
   ]);
   const yourScoreToday = rawScore ? parseInt(rawScore, 10) : null;
+  const played = yourScoreToday !== null;
   return c.json<InitResponse>({
     type: 'init',
     day,
@@ -109,8 +126,9 @@ api.get('/init', async (c) => {
     rank: yourScoreToday === null ? null : await rankOf(day, user),
     streak: streakState.streak,
     playersToday: parseInt(stats.players ?? '0', 10),
-    dailyLeaderboard: daily,
-    allTimeLeaderboard: allTime,
+    // No leaderboard until the user plays today.
+    dailyLeaderboard: played ? daily : [],
+    allTimeLeaderboard: played ? allTime : [],
     ...(await resultStats(puzzle, day, user, yourScoreToday)),
   });
 });
