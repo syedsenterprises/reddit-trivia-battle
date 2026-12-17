@@ -5,7 +5,14 @@ import type { ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { showToast } from '@devvit/web/client';
 import type { InitResponse, LeaderboardEntry, PlayedResult, SubmitResponse } from '../shared/api';
-import { TIME_LIMIT_SECONDS, shareText, titleForScore } from '../shared/game';
+import {
+  PODIUM_MEDALS,
+  TIME_LIMIT_SECONDS,
+  commentResultText,
+  podiumPlace,
+  podiumPostText,
+  titleForScore,
+} from '../shared/game';
 
 type Phase = 'loading' | 'predict' | 'playing' | 'submitting' | 'done' | 'error';
 
@@ -20,7 +27,7 @@ const Board = ({ title, rows, me }: { title: string; rows: LeaderboardEntry[]; m
           className={`flex justify-between ${row.username === me ? 'font-bold text-amber-300' : ''}`}
         >
           <span>
-            {i + 1}. u/{row.username}
+            {PODIUM_MEDALS[i] ?? `${i + 1}.`} u/{row.username}
           </span>
           <span>{row.score} pts</span>
         </li>
@@ -115,6 +122,13 @@ export const App = () => {
     } else {
       setCurrent(current + 1);
     }
+  };
+
+  const copyText = (text: string, toast: string) => {
+    void navigator.clipboard
+      .writeText(text)
+      .then(() => showToast(toast))
+      .catch(() => showToast('Copy failed on this device.'));
   };
 
   const shell = (children: ReactNode) => (
@@ -232,17 +246,44 @@ export const App = () => {
           </div>
         ))}
       </div>
-      <button
-        className="bg-orange-500 hover:bg-orange-400 text-white font-bold rounded-full px-6 py-2 cursor-pointer"
-        onClick={() => {
-          void navigator.clipboard
-            .writeText(shareText(init.day, r.correct, r.total, streak))
-            .then(() => showToast('Result copied — paste it in the comments!'))
-            .catch(() => showToast('Copy failed on this device.'));
-        }}
-      >
-        📋 Copy result to challenge friends
-      </button>
+      {podiumPlace(r.rank) && (
+        <div className="w-full max-w-sm bg-amber-400/20 border border-amber-300/50 rounded-2xl p-4 text-center">
+          <p className="text-2xl font-black">
+            {PODIUM_MEDALS[r.rank! - 1]} You are {podiumPlace(r.rank)} today!
+          </p>
+          <p className="text-sm opacity-90">Claim it below — paste your result in the comments, or copy the podium post.</p>
+        </div>
+      )}
+      <div className="w-full max-w-sm bg-white/10 rounded-2xl p-4 text-center grid gap-2">
+        <p className="font-bold">💬 Paste your result in the comments</p>
+        <p className="text-sm opacity-85">Challenge friends to beat {r.total} pts — one tap copies it, then paste under this post.</p>
+        <button
+          className="bg-orange-500 hover:bg-orange-400 text-white font-bold rounded-full px-6 py-2 cursor-pointer"
+          onClick={() => copyText(commentResultText(init.day, r.correct, r.total, streak, r.rank), 'Result copied — paste it in the comments!')}
+        >
+          📋 Copy result for comment
+        </button>
+      </div>
+      <div className="w-full max-w-sm bg-white/10 rounded-2xl p-4 grid gap-2">
+        <h3 className="font-bold">🏆 Today&apos;s podium</h3>
+        <ol className="space-y-1 text-sm">
+          {['1st', '2nd', '3rd'].map((place, i) => {
+            const row = init.dailyLeaderboard[i];
+            return (
+              <li key={place} className="flex justify-between">
+                <span>{PODIUM_MEDALS[i]} {place}{row ? ` — u/${row.username}` : ' — still open!'}</span>
+                {row && <span>{row.score} pts</span>}
+              </li>
+            );
+          })}
+        </ol>
+        <button
+          className="bg-white/15 hover:bg-white/25 text-white font-bold rounded-full px-6 py-2 cursor-pointer"
+          onClick={() => copyText(podiumPostText(init.day, init.dailyLeaderboard), 'Podium copied — paste it as a new post!')}
+        >
+          🏆 Copy podium post (1st · 2nd · 3rd)
+        </button>
+      </div>
       <p className="text-sm opacity-80">New battle tomorrow. Prediction result lands then too 🔮</p>
       <Board title="🏆 Today" rows={init.dailyLeaderboard} me={init.username} />
       <Board title="👑 All-time" rows={init.allTimeLeaderboard} me={init.username} />

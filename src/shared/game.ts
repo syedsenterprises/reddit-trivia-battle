@@ -226,3 +226,48 @@ export function shareText(day: string, correct: number, total: number, streak: n
   const blocks = '🟩'.repeat(correct) + '⬜'.repeat(QUESTIONS_PER_DAY - correct);
   return `Daily Trivia Battle ${day}\n${blocks} ${correct}/${QUESTIONS_PER_DAY} · ${total} pts · 🔥 ${streak}-day streak\nCan you beat me?`;
 }
+
+export type PodiumEntry = { username: string; score: number };
+
+export const PODIUM_MEDALS = ['🥇', '🥈', '🥉'] as const;
+export const PODIUM_PLACES = ['1st', '2nd', '3rd'] as const;
+
+/** '1st' | '2nd' | '3rd' for podium ranks, null otherwise. */
+export function podiumPlace(rank: number | null | undefined): string | null {
+  if (!rank || rank < 1 || rank > 3) return null;
+  return PODIUM_PLACES[rank - 1]!;
+}
+
+/** Copyable comment: paste this under today's battle post to challenge others. */
+export function commentResultText(
+  day: string,
+  correct: number,
+  total: number,
+  streak: number,
+  rank?: number | null
+): string {
+  const place = podiumPlace(rank);
+  const rankLine = place
+    ? `\n${PODIUM_MEDALS[rank! - 1]} ${place} place today — can anyone knock me off the podium?`
+    : rank
+      ? `\nRank #${rank} today — can you beat me?`
+      : '\nCan you beat me?';
+  return `${shareText(day, correct, total, streak).replace('\nCan you beat me?', '')}${rankLine}\nPaste your result in the comments 👇`;
+}
+
+/** Copyable new-post text celebrating today's 1st / 2nd / 3rd. Open slots invite challengers. */
+export function podiumPostText(day: string, entries: PodiumEntry[]): string {
+  const lines = PODIUM_PLACES.map((place, i) => {
+    const entry = entries[i];
+    return entry
+      ? `${PODIUM_MEDALS[i]} ${place} — u/${entry.username} · ${entry.score} pts`
+      : `${PODIUM_MEDALS[i]} ${place} — still open, play today to claim it!`;
+  });
+  return [
+    `🏆 Daily Trivia Battle podium — ${day}`,
+    '',
+    ...lines,
+    '',
+    'Think you can take a podium spot? Play today\'s battle and paste your result in the comments 👇',
+  ].join('\n');
+}

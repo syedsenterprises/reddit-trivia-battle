@@ -13,7 +13,9 @@ A daily game that lives inside a Reddit post. Built on Devvit Web
    Same questions for everyone that day (seeded by UTC date), answer order shuffled.
 3. **🏆 Leaderboards** — daily top 10 + all-time top 10, per subreddit.
 4. **🔥 Streaks** — play consecutive days for up to +25 bonus pts/day.
-5. **📋 Share** — one-tap copyable result block to challenge friends in comments.
+5. **📋 Share** — after playing, a prompt to paste your result in the comments
+   (one-tap copy, with your rank), plus a copyable **podium post** celebrating
+   today's 🥇 1st / 🥈 2nd / 🥉 3rd for a new post.
 
 Scoring: 100 pts per correct answer + up to 50 speed bonus + streak bonus.
 **Points only — no wagering, no prizes, no gambling mechanics.**
@@ -35,7 +37,7 @@ The daily/streak/prediction loop is designed exactly for that retention.
 
 ```bash
 npm install
-npm run test:unit   # 9 unit tests (game logic)
+npm run test:unit   # 11 unit tests (game logic)
 npm run test:types  # TypeScript
 npm run lint
 npm run build       # Vite build → dist/client + dist/server

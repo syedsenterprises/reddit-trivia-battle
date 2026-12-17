@@ -4,7 +4,10 @@ import {
   QUESTION_BANK,
   dayKey,
   isValidSubmission,
+  commentResultText,
   nextStreak,
+  podiumPlace,
+  podiumPostText,
   predictionBucket,
   questionsForDay,
   scoreAnswers,
@@ -105,4 +108,32 @@ test('day key is UTC and titles/share text work', () => {
   assert.equal(titleForScore(550), 'Trivia Titan');
   assert.equal(titleForScore(0), 'Brave Beginner');
   assert.match(shareText('2026-12-18', 4, 450, 3), /🟩🟩🟩🟩⬜ 4\/5/);
+});
+
+test('comment result text prompts a comment and celebrates podium places', () => {
+  const first = commentResultText('2026-12-18', 5, 550, 3, 1);
+  assert.match(first, /🥇 1st place today/);
+  assert.match(first, /Paste your result in the comments/);
+  assert.match(commentResultText('2026-12-18', 3, 320, 1, 2), /🥈 2nd place/);
+  assert.match(commentResultText('2026-12-18', 3, 320, 1, 3), /🥉 3rd place/);
+  assert.match(commentResultText('2026-12-18', 3, 320, 1, 7), /Rank #7 today/);
+  assert.equal(podiumPlace(1), '1st');
+  assert.equal(podiumPlace(4), null);
+  assert.equal(podiumPlace(null), null);
+});
+
+test('podium post text lists 1st 2nd 3rd and open slots', () => {
+  const full = podiumPostText('2026-12-18', [
+    { username: 'alice', score: 550 },
+    { username: 'bob', score: 480 },
+    { username: 'carol', score: 450 },
+    { username: 'dave', score: 100 },
+  ]);
+  assert.match(full, /🥇 1st — u\/alice · 550 pts/);
+  assert.match(full, /🥈 2nd — u\/bob · 480 pts/);
+  assert.match(full, /🥉 3rd — u\/carol · 450 pts/);
+  assert.doesNotMatch(full, /dave/);
+  const open = podiumPostText('2026-12-18', [{ username: 'alice', score: 550 }]);
+  assert.match(open, /🥈 2nd — still open/);
+  assert.match(open, /paste your result in the comments/);
 });
