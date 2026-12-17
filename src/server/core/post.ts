@@ -1,8 +1,9 @@
 import { reddit } from '@devvit/web/server';
-import { dayKey } from '../../shared/game';
+import { KIND_NAMES, dayKey, kindForDay } from '../../shared/game';
 
 export const createPost = async () => {
+  const day = dayKey(new Date());
   return await reddit.submitCustomPost({
-    title: `🧠 Daily Trivia Battle — ${dayKey(new Date())} · 5 questions, 90 seconds. Beat the sub!`,
+    title: `📖 Daily Activity Puzzle — ${day} · ${KIND_NAMES[kindForDay(day)]}. Lowest score wins!`,
   });
 };

@@ -1,201 +1,219 @@
 import { Hono } from 'hono';
 import { context, redis, reddit } from '@devvit/web/server';
 import type {
+  CommentScoreRequest,
+  CommentScoreResponse,
   InitResponse,
   LeaderboardEntry,
-  PlayedResult,
   SubmitRequest,
   SubmitResponse,
+  SubscribeResponse,
 } from '../../shared/api';
 import {
-  PREDICTION_BONUS,
-  PREDICTION_OPTIONS,
-  PREDICTION_PROMPT,
   dayKey,
-  isValidSubmission,
   nextStreak,
-  predictionBucket,
-  previousDayKey,
-  questionsForDay,
-  scoreAnswers,
-  streakBonus,
-  toPublic,
+  puzzleForDay,
+  scoreCommentText,
+  scoreHistogram,
+  verifyPuzzle,
+  type Puzzle,
 } from '../../shared/game';
 
 export const api = new Hono();
 
-// Redis keys (scoped per installation/subreddit by Devvit)
+// Redis keys (scoped per installation/subreddit). Scores: lower is better,
+// so leaderboards store negated score in sorted sets (zRange reverse = best first).
 const k = {
-  playedFlag: (day: string, user: string) => `day:${day}:played:${user}`,
-  result: (day: string, user: string) => `day:${day}:result:${user}`,
+  score: (day: string, user: string) => `day:${day}:score:${user}`,
   dailyBoard: (day: string) => `board:day:${day}`,
-  allTimeBoard: 'board:alltime',
-  allTimeTotals: 'totals:alltime',
-  stats: (day: string) => `stats:${day}`, // hash: players, atLeastFour
-  streak: (user: string) => `streak:${user}`, // JSON {lastDay, streak}
-  predictionClaimed: (day: string, user: string) => `pred-claimed:${day}:${user}`,
+  allTimeBoard: (kind: string) => `board:best:${kind}`,
+  stats: (day: string) => `stats:${day}`,
+  streak: (user: string) => `streak:${user}`,
+  globalBest: (kind: string) => `best:global:${kind}`,
+  yourBest: (kind: string, user: string) => `best:${kind}:${user}`,
+  commentedScore: (day: string, user: string) => `day:${day}:commented:${user}`,
 };
-const DAY_TTL = 60 * 60 * 24 * 14; // keep daily data 2 weeks
+const DAY_TTL = 60 * 60 * 24 * 14;
 
 async function leaderboard(key: string): Promise<LeaderboardEntry[]> {
   const rows = await redis.zRange(key, 0, 9, { reverse: true, by: 'rank' });
-  return rows.map((r) => ({ username: r.member, score: r.score }));
+  return rows.map((r) => ({ username: r.member, score: -r.score }));
 }
-
 async function rankOf(day: string, user: string): Promise<number | null> {
   const [rank, card] = await Promise.all([
     redis.zRank(k.dailyBoard(day), user),
     redis.zCard(k.dailyBoard(day)),
   ]);
-  return rank === undefined ? null : card - rank; // zRank is ascending
+  return rank === undefined ? null : card - rank;
 }
-
 async function currentUser(): Promise<string> {
   return (await reddit.getCurrentUsername()) ?? context.username ?? 'anonymous';
 }
-
 async function getStreak(user: string): Promise<{ lastDay: string | null; streak: number }> {
   const raw = await redis.get(k.streak(user));
   if (!raw) return { lastDay: null, streak: 0 };
   try {
-    const parsed = JSON.parse(raw) as { lastDay: string; streak: number };
-    return { lastDay: parsed.lastDay, streak: parsed.streak };
+    const p = JSON.parse(raw) as { lastDay: string; streak: number };
+    return { lastDay: p.lastDay, streak: p.streak };
   } catch {
     return { lastDay: null, streak: 0 };
   }
 }
 
-async function addAllTime(user: string, points: number): Promise<void> {
-  const total = await redis.hIncrBy(k.allTimeTotals, user, points);
-  await redis.zAdd(k.allTimeBoard, { member: user, score: total });
+function publicPuzzle(p: Puzzle): Puzzle {
+  if (p.kind !== 'spotdiff') return p;
+  return { ...p, spotdiff: { ...p.spotdiff, diffs: [] } }; // answers stay server-side
 }
 
-/** Resolve yesterday's prediction once per user; award bonus to all-time. */
-async function resolveYesterday(user: string, now: Date): Promise<InitResponse['yesterday']> {
-  const yDay = previousDayKey(now);
-  const stats = await redis.hGetAll(k.stats(yDay));
-  const players = parseInt(stats.players ?? '0', 10);
-  if (!players) return null;
-  const atLeastFour = parseInt(stats.atLeastFour ?? '0', 10);
-  const share = atLeastFour / players;
-  const correctBucket = predictionBucket(share);
-
-  const rawResult = await redis.get(k.result(yDay, user));
-  const yourPrediction = rawResult
-    ? (JSON.parse(rawResult) as PlayedResult).prediction
-    : null;
-
-  let bonusAwarded = 0;
-  if (yourPrediction === correctBucket) {
-    // Atomic once-only claim
-    const first = await redis.incrBy(k.predictionClaimed(yDay, user), 1);
-    await redis.expire(k.predictionClaimed(yDay, user), DAY_TTL);
-    if (first === 1) {
-      bonusAwarded = PREDICTION_BONUS;
-      await addAllTime(user, PREDICTION_BONUS);
-    }
-  }
-  return { players, shareAtLeastFour: share, correctBucket, yourPrediction, bonusAwarded };
+async function resultStats(p: Puzzle, day: string, user: string, yourScore: number | null) {
+  const [rows, globalRaw, yourRaw, commentedRaw] = await Promise.all([
+    redis.zRange(k.dailyBoard(day), 0, 9999, { reverse: true, by: 'rank' }),
+    redis.get(k.globalBest(p.kind)),
+    redis.get(k.yourBest(p.kind, user)),
+    redis.get(k.commentedScore(day, user)),
+  ]);
+  const scores = rows.map((r) => -r.score);
+  const best = (raw: string | null | undefined, fallback: number | null) => {
+    const v = parseInt(raw ?? '0', 10) || 0;
+    return v && fallback ? Math.min(v, fallback) : v || fallback || 0;
+  };
+  return {
+    subredditName: context.subredditName ?? '',
+    globalBest: best(globalRaw, scores.length ? Math.min(...scores) : yourScore),
+    yourBest: best(yourRaw, yourScore),
+    histogram: scoreHistogram(scores, yourScore, p.optimal),
+    commented:
+      yourScore !== null && commentedRaw !== null && commentedRaw !== undefined &&
+      parseInt(commentedRaw, 10) <= yourScore,
+  };
 }
 
 api.get('/init', async (c) => {
-  const now = new Date();
-  const day = dayKey(now);
+  const day = dayKey(new Date());
   const user = await currentUser();
-  const questions = questionsForDay(day);
-
-  const [rawResult, streakState, stats, daily, allTime, yesterday] = await Promise.all([
-    redis.get(k.result(day, user)),
+  const puzzle = puzzleForDay(day);
+  const [rawScore, streakState, stats, daily, allTime] = await Promise.all([
+    redis.get(k.score(day, user)),
     getStreak(user),
     redis.hGetAll(k.stats(day)),
     leaderboard(k.dailyBoard(day)),
-    leaderboard(k.allTimeBoard),
-    resolveYesterday(user, now),
+    leaderboard(k.allTimeBoard(puzzle.kind)),
   ]);
-
-  let played: PlayedResult | null = rawResult ? (JSON.parse(rawResult) as PlayedResult) : null;
-  if (played) played = { ...played, rank: await rankOf(day, user) };
-
+  const yourScoreToday = rawScore ? parseInt(rawScore, 10) : null;
   return c.json<InitResponse>({
     type: 'init',
     day,
     username: user,
-    questions: toPublic(questions), // answers/facts never leave the server pre-play
-    predictionPrompt: PREDICTION_PROMPT,
-    predictionOptions: [...PREDICTION_OPTIONS],
-    played,
+    puzzle: publicPuzzle(puzzle),
+    yourScoreToday,
+    rank: yourScoreToday === null ? null : await rankOf(day, user),
     streak: streakState.streak,
     playersToday: parseInt(stats.players ?? '0', 10),
     dailyLeaderboard: daily,
     allTimeLeaderboard: allTime,
-    yesterday,
+    ...(await resultStats(puzzle, day, user, yourScoreToday)),
   });
 });
 
 api.post('/submit', async (c) => {
-  const now = new Date();
-  const day = dayKey(now);
+  const day = dayKey(new Date());
   const user = await currentUser();
+  const puzzle = puzzleForDay(day);
   const body = (await c.req.json().catch(() => null)) as SubmitRequest | null;
+  const score = body ? verifyPuzzle(puzzle, body.actions) : null;
+  if (score === null) return c.json({ status: 'error', message: 'Invalid solution' }, 400);
 
-  if (!body || !isValidSubmission(body.answers, body.prediction)) {
-    return c.json({ status: 'error', message: 'Invalid submission' }, 400);
+  const prevRaw = await redis.get(k.score(day, user));
+  const prev = prevRaw ? parseInt(prevRaw, 10) : null;
+  const improved = prev === null || score < prev;
+  const bestToday = improved ? score : prev;
+
+  if (improved) {
+    await Promise.all([
+      redis.set(k.score(day, user), String(score)),
+      redis.expire(k.score(day, user), DAY_TTL),
+      redis.zAdd(k.dailyBoard(day), { member: user, score: -score }),
+      redis.expire(k.dailyBoard(day), DAY_TTL),
+    ]);
+    const [gRaw, yRaw, atRows] = await Promise.all([
+      redis.get(k.globalBest(puzzle.kind)),
+      redis.get(k.yourBest(puzzle.kind, user)),
+      redis.zScore(k.allTimeBoard(puzzle.kind), user),
+    ]);
+    const writes: Promise<unknown>[] = [];
+    if (!gRaw || score < parseInt(gRaw, 10)) writes.push(redis.set(k.globalBest(puzzle.kind), String(score)));
+    if (!yRaw || score < parseInt(yRaw, 10)) writes.push(redis.set(k.yourBest(puzzle.kind, user), String(score)));
+    if (atRows === undefined || score < -atRows)
+      writes.push(redis.zAdd(k.allTimeBoard(puzzle.kind), { member: user, score: -score }));
+    await Promise.all(writes);
   }
-  const secondsUsed = Number.isFinite(body.secondsUsed) ? body.secondsUsed : 90;
-
-  // One play per user per day — atomic flag, only the first request sees 1.
-  const first = await redis.incrBy(k.playedFlag(day, user), 1);
-  await redis.expire(k.playedFlag(day, user), DAY_TTL);
-  if (first !== 1) {
-    return c.json({ status: 'error', message: 'Already played today' }, 409);
+  if (prev === null) {
+    await redis.hIncrBy(k.stats(day), 'players', 1);
+    await redis.expire(k.stats(day), DAY_TTL);
   }
-
-  const questions = questionsForDay(day);
-  const scored = scoreAnswers(questions, body.answers, secondsUsed);
-
   const streakState = await getStreak(user);
   const streak = nextStreak(streakState.lastDay, streakState.streak, day);
-  const bonus = streakBonus(streak);
-  const total = scored.total + bonus;
+  if (streakState.lastDay !== day)
+    await redis.set(k.streak(user), JSON.stringify({ lastDay: day, streak }));
 
-  const result: PlayedResult = {
-    correct: scored.correct,
-    total,
-    perQuestion: scored.perQuestion,
-    answers: questions.map((item) => item.answer),
-    facts: questions.map((item) => item.fact),
-    prediction: body.prediction,
-    rank: null,
-  };
-
-  await Promise.all([
-    redis.set(k.result(day, user), JSON.stringify(result)),
-    redis.expire(k.result(day, user), DAY_TTL),
-    redis.set(k.streak(user), JSON.stringify({ lastDay: day, streak })),
-    redis.zAdd(k.dailyBoard(day), { member: user, score: total }),
-    redis.expire(k.dailyBoard(day), DAY_TTL),
-    redis.hIncrBy(k.stats(day), 'players', 1),
-    scored.correct >= 4
-      ? redis.hIncrBy(k.stats(day), 'atLeastFour', 1)
-      : Promise.resolve(0),
-  ]);
-  await redis.expire(k.stats(day), DAY_TTL);
-  await addAllTime(user, total);
-
-  result.rank = await rankOf(day, user);
   const [daily, allTime, stats] = await Promise.all([
     leaderboard(k.dailyBoard(day)),
-    leaderboard(k.allTimeBoard),
+    leaderboard(k.allTimeBoard(puzzle.kind)),
     redis.hGetAll(k.stats(day)),
   ]);
-
   return c.json<SubmitResponse>({
     type: 'submit',
-    result,
+    score: bestToday,
+    improved,
+    rank: await rankOf(day, user),
     streak,
-    streakBonus: bonus,
     playersToday: parseInt(stats.players ?? '0', 10),
     dailyLeaderboard: daily,
     allTimeLeaderboard: allTime,
+    ...(await resultStats(puzzle, day, user, bestToday)),
   });
+});
+
+/** COMMENT MY SCORE — public comment as the player, explicit tap only.
+ *  Once per score: improving your score re-enables it. */
+api.post('/comment-score', async (c) => {
+  const day = dayKey(new Date());
+  const user = await currentUser();
+  if (!context.postId) return c.json({ status: 'error', message: 'No post context' }, 400);
+  const body = (await c.req.json().catch(() => ({}))) as CommentScoreRequest;
+  const rawScore = await redis.get(k.score(day, user));
+  if (!rawScore) return c.json({ status: 'error', message: 'Play first' }, 403);
+  const score = parseInt(rawScore, 10);
+  const prevCommented = await redis.get(k.commentedScore(day, user));
+  if (prevCommented && parseInt(prevCommented, 10) <= score)
+    return c.json({ status: 'error', message: 'Already commented this score' }, 409);
+  await redis.set(k.commentedScore(day, user), String(score));
+  await redis.expire(k.commentedScore(day, user), DAY_TTL);
+  try {
+    const puzzle = puzzleForDay(day);
+    const [streakState, rank] = await Promise.all([getStreak(user), rankOf(day, user)]);
+    const comment = await reddit.submitComment({
+      id: context.postId,
+      text: scoreCommentText(day, puzzle.kind, score, puzzle.optimal, streakState.streak, rank, body.note),
+      runAs: 'USER',
+    });
+    return c.json<CommentScoreResponse>({
+      type: 'comment-score',
+      commentId: comment.id,
+      permalink: comment.permalink,
+    });
+  } catch {
+    await redis.del(k.commentedScore(day, user));
+    return c.json({ status: 'error', message: 'Comment failed' }, 502);
+  }
+});
+
+/** SUBSCRIBE button — explicit tap only, no-op if already subscribed. */
+api.post('/subscribe', async (c) => {
+  try {
+    await reddit.subscribeToCurrentSubreddit();
+    return c.json<SubscribeResponse>({ type: 'subscribe' });
+  } catch {
+    return c.json({ status: 'error', message: 'Subscribe failed' }, 502);
+  }
 });

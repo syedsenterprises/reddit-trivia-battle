@@ -20,8 +20,8 @@
   "menu": {
     "items": [
       {
-        "label": "Create today's Trivia Battle",
-        "description": "Daily Trivia Battle post",
+        "label": "Create today's Activity Puzzle",
+        "description": "Daily Activity Puzzle post",
         "location": "subreddit",
         "forUserType": "moderator",
         "endpoint": "/internal/menu/post-create"
@@ -34,5 +34,14 @@
   "scripts": {
     "dev": "vite build --watch",
     "build": "vite build"
+  },
+  "permissions": {
+    "reddit": {
+      "enable": true,
+      "asUser": [
+        "SUBMIT_COMMENT",
+        "SUBSCRIBE_TO_SUBREDDIT"
+      ]
+    }
   }
 }

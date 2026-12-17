@@ -1,139 +1,134 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  QUESTION_BANK,
-  dayKey,
-  isValidSubmission,
-  commentResultText,
+  connectDotsForDay,
+  kindForDay,
+  mazeCanMove,
+  mazeForDay,
   nextStreak,
   podiumPlace,
   podiumPostText,
-  predictionBucket,
-  questionsForDay,
-  scoreAnswers,
-  shareText,
-  streakBonus,
-  titleForScore,
-  toPublic,
+  puzzleForDay,
+  sanitizeCommentNote,
+  scoreCommentText,
+  scoreHistogram,
+  selectionWord,
+  spotDiffForDay,
+  verifyConnectDots,
+  verifyMaze,
+  verifyPuzzle,
+  verifySpotDiff,
+  verifyWordSearch,
+  wordSearchForDay,
 } from './game.ts';
 
-test('bank is well-formed', () => {
-  assert.ok(QUESTION_BANK.length >= 50);
-  const ids = new Set<string>();
-  for (const item of QUESTION_BANK) {
-    assert.ok(!ids.has(item.id), `duplicate ${item.id}`);
-    ids.add(item.id);
-    assert.equal(item.options.length, 4);
-    assert.equal(new Set(item.options).size, 4, `${item.id} duplicate options`);
-    assert.ok(item.answer >= 0 && item.answer <= 3);
-    assert.ok(item.fact.length > 0);
-  }
+const DAYS = Array.from({ length: 28 }, (_, i) => `2026-12-${String(i + 1).padStart(2, '0')}`);
+
+test('puzzle kind rotates daily through all four', () => {
+  const kinds = DAYS.slice(0, 8).map(kindForDay);
+  assert.equal(new Set(kinds).size, 4);
+  for (let i = 1; i < kinds.length; i++) assert.notEqual(kinds[i], kinds[i - 1]);
+  assert.equal(kindForDay('2026-12-18'), kindForDay('2026-12-22')); // 4-day cycle
 });
 
-test('daily questions are deterministic and category-diverse', () => {
-  const a = questionsForDay('2026-12-18');
-  const b = questionsForDay('2026-12-18');
-  assert.deepEqual(a, b);
-  assert.equal(a.length, 5);
-  assert.equal(new Set(a.map((x) => x.category)).size, 5);
-  const other = questionsForDay('2026-12-19');
-  assert.notDeepEqual(
-    a.map((x) => x.id),
-    other.map((x) => x.id)
-  );
-});
-
-test('shuffled options still point at the correct answer text', () => {
-  for (let d = 1; d <= 28; d++) {
-    const day = `2026-12-${String(d).padStart(2, '0')}`;
-    for (const item of questionsForDay(day)) {
-      const original = QUESTION_BANK.find((x) => x.id === item.id)!;
-      assert.equal(item.options[item.answer], original.options[original.answer]);
-      assert.deepEqual([...item.options].sort(), [...original.options].sort());
+test('maze: deterministic, solvable, optimal path verifies, wall-crossing rejected', () => {
+  for (const day of DAYS) {
+    const m = mazeForDay(day);
+    assert.deepEqual(m, mazeForDay(day));
+    assert.ok(m.optimal >= 10, `${day} optimal ${m.optimal}`);
+    // BFS reconstruct an optimal path
+    const prev = new Map<string, string>();
+    const queue: [number, number][] = [[0, 0]];
+    prev.set('0,0', '');
+    while (queue.length) {
+      const [x, y] = queue.shift()!;
+      if (x === m.n - 1 && y === m.n - 1) break;
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+        const nx = x + dx, ny = y + dy;
+        if (mazeCanMove(m, x, y, dx, dy) && !prev.has(`${nx},${ny}`)) {
+          prev.set(`${nx},${ny}`, `${x},${y}`);
+          queue.push([nx, ny]);
+        }
+      }
     }
+    const path: [number, number][] = [];
+    let cur = `${m.n - 1},${m.n - 1}`;
+    while (cur) {
+      const [x, y] = cur.split(',').map(Number) as [number, number];
+      path.unshift([x, y]);
+      cur = prev.get(cur)!;
+    }
+    assert.equal(verifyMaze(m, path), m.optimal);
+    assert.equal(verifyMaze(m, [[0, 0], [5, 5]]), null); // teleport
+    assert.equal(verifyMaze(m, path.slice(0, -1)), null); // not at goal
   }
 });
 
-test('public questions hide answers and facts', () => {
-  for (const item of toPublic(questionsForDay('2026-12-18'))) {
-    assert.ok(!('answer' in item));
-    assert.ok(!('fact' in item));
+test('word search: all words placed, selections verify, junk rejected', () => {
+  for (const day of DAYS) {
+    const ws = wordSearchForDay(day);
+    assert.equal(ws.words.length, 6);
+    // find each word by scanning rows/cols
+    const selections = ws.words.map((word) => {
+      for (let y = 0; y < ws.n; y++)
+        for (let x = 0; x < ws.n; x++)
+          for (const [dx, dy] of [[1, 0], [0, 1], [-1, 0], [0, -1]] as const) {
+            const s = { x1: x, y1: y, x2: x + dx * (word.length - 1), y2: y + dy * (word.length - 1) };
+            if (selectionWord(ws, s) === word) return s;
+          }
+      throw new Error(`word ${word} not placed on ${day}`);
+    });
+    assert.equal(verifyWordSearch(ws, selections), 6);
+    assert.equal(verifyWordSearch(ws, selections.slice(0, 5)), null);
+    assert.equal(verifyWordSearch(ws, [...selections, { x1: 0, y1: 0, x2: 0, y2: 1 }]), 7); // extra tap counts
   }
 });
 
-test('scoring: base, speed bonus, clamps', () => {
-  const qs = questionsForDay('2026-12-18');
-  const allRight = qs.map((x) => x.answer);
-  const fast = scoreAnswers(qs, allRight, 0);
-  assert.equal(fast.correct, 5);
-  assert.equal(fast.total, 550);
-  const slow = scoreAnswers(qs, allRight, 90);
-  assert.equal(slow.total, 500);
-  const none = scoreAnswers(qs, qs.map((x) => (x.answer + 1) % 4), 10);
-  assert.equal(none.total, 0);
-  const overTime = scoreAnswers(qs, allRight, 9999);
-  assert.equal(overTime.total, 500);
+test('spot difference: exactly 5 diffs, taps verify', () => {
+  for (const day of DAYS) {
+    const sd = spotDiffForDay(day);
+    assert.equal(sd.diffs.length, 5);
+    sd.a.forEach((e, i) => assert.equal(e !== sd.b[i], sd.diffs.includes(i)));
+    assert.equal(verifySpotDiff(sd, sd.diffs), 5);
+    assert.equal(verifySpotDiff(sd, [0, ...sd.diffs]), 6); // wrong tap counts
+    assert.equal(verifySpotDiff(sd, sd.diffs.slice(0, 4)), null);
+  }
 });
 
-test('submission validation', () => {
-  assert.ok(isValidSubmission([0, 1, 2, 3, 0], 2));
-  assert.ok(!isValidSubmission([0, 1, 2], 2));
-  assert.ok(!isValidSubmission([0, 1, 2, 3, 4], 2));
-  assert.ok(!isValidSubmission([0, 1, 2, 3, -1], 2));
-  assert.ok(!isValidSubmission([0, 1, 2, 3, 0], 4));
-  assert.ok(!isValidSubmission('nope', 1));
+test('connect dots: in-order verifies, mistakes count, incomplete rejected', () => {
+  for (const day of DAYS) {
+    const cd = connectDotsForDay(day);
+    const n = cd.points.length;
+    const perfect = Array.from({ length: n }, (_, i) => i + 1);
+    assert.equal(verifyConnectDots(cd, perfect), n);
+    assert.equal(verifyConnectDots(cd, [2, ...perfect]), n + 1);
+    assert.equal(verifyConnectDots(cd, perfect.slice(0, -1)), null);
+    assert.equal(verifyConnectDots(cd, [...perfect].reverse()), null);
+  }
 });
 
-test('prediction buckets at boundaries', () => {
-  assert.equal(predictionBucket(0), 0);
-  assert.equal(predictionBucket(0.249), 0);
-  assert.equal(predictionBucket(0.25), 1);
-  assert.equal(predictionBucket(0.5), 2);
-  assert.equal(predictionBucket(0.75), 3);
-  assert.equal(predictionBucket(1), 3);
+test('unified puzzleForDay + verifyPuzzle dispatch', () => {
+  for (const day of DAYS.slice(0, 8)) {
+    const p = puzzleForDay(day);
+    assert.equal(p.kind, kindForDay(day));
+    assert.ok(p.optimal > 0);
+    assert.equal(verifyPuzzle(p, 'junk'), null);
+    assert.equal(verifyPuzzle(p, []), null);
+  }
 });
 
-test('streaks and bonuses', () => {
-  assert.equal(nextStreak(null, 0, '2026-12-18'), 1);
+test('histogram, streaks, podium, comment text', () => {
+  const hist = scoreHistogram([10, 11, 25], 11, 10);
+  assert.equal(hist[0]!.count, 1);
+  assert.ok(hist[1]!.isYou);
   assert.equal(nextStreak('2026-12-17', 4, '2026-12-18'), 5);
-  assert.equal(nextStreak('2026-12-15', 4, '2026-12-18'), 1);
-  assert.equal(nextStreak('2026-12-18', 4, '2026-12-18'), 4);
-  assert.equal(streakBonus(1), 0);
-  assert.equal(streakBonus(3), 10);
-  assert.equal(streakBonus(100), 25);
-});
-
-test('day key is UTC and titles/share text work', () => {
-  assert.equal(dayKey(new Date('2026-12-18T23:30:00Z')), '2026-12-18');
-  assert.equal(titleForScore(550), 'Trivia Titan');
-  assert.equal(titleForScore(0), 'Brave Beginner');
-  assert.match(shareText('2026-12-18', 4, 450, 3), /🟩🟩🟩🟩⬜ 4\/5/);
-});
-
-test('comment result text prompts a comment and celebrates podium places', () => {
-  const first = commentResultText('2026-12-18', 5, 550, 3, 1);
-  assert.match(first, /🥇 1st place today/);
-  assert.match(first, /Paste your result in the comments/);
-  assert.match(commentResultText('2026-12-18', 3, 320, 1, 2), /🥈 2nd place/);
-  assert.match(commentResultText('2026-12-18', 3, 320, 1, 3), /🥉 3rd place/);
-  assert.match(commentResultText('2026-12-18', 3, 320, 1, 7), /Rank #7 today/);
+  assert.equal(nextStreak(null, 0, '2026-12-18'), 1);
   assert.equal(podiumPlace(1), '1st');
-  assert.equal(podiumPlace(4), null);
-  assert.equal(podiumPlace(null), null);
-});
-
-test('podium post text lists 1st 2nd 3rd and open slots', () => {
-  const full = podiumPostText('2026-12-18', [
-    { username: 'alice', score: 550 },
-    { username: 'bob', score: 480 },
-    { username: 'carol', score: 450 },
-    { username: 'dave', score: 100 },
-  ]);
-  assert.match(full, /🥇 1st — u\/alice · 550 pts/);
-  assert.match(full, /🥈 2nd — u\/bob · 480 pts/);
-  assert.match(full, /🥉 3rd — u\/carol · 450 pts/);
-  assert.doesNotMatch(full, /dave/);
-  const open = podiumPostText('2026-12-18', [{ username: 'alice', score: 550 }]);
-  assert.match(open, /🥈 2nd — still open/);
-  assert.match(open, /paste your result in the comments/);
+  assert.equal(podiumPlace(9), null);
+  const text = scoreCommentText('2026-12-18', 'maze', 10, 10, 3, 1, ' gg @everyone ');
+  assert.match(text, /Maze/);
+  assert.match(text, /🥇 1st place/);
+  assert.doesNotMatch(text, /@everyone/);
+  assert.equal(sanitizeCommentNote('x'.repeat(500)).length, 280);
+  assert.match(podiumPostText('2026-12-18', 'maze', [{ username: 'alice', score: 10 }]), /🥇 1st — u\/alice · 10/);
 });
